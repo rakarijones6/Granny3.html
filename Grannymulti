@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Granny 3 Instant Play</title>
+    <style>
+        * { box-sizing: border-box; user-select: none; -webkit-user-select: none; margin: 0; padding: 0; }
+        body, html { width: 100%; height: 100%; overflow: hidden; background-color: #111; font-family: monospace; }
+        #game-container { position: relative; width: 100%; height: 100%; }
+        canvas { display: block; width: 100%; height: 100%; background-color: #141411; }
+        
+        /* Fixed UI Layer - Made completely transparent to clicks except on buttons */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+        .interactive-btn { pointer-events: auto; position: absolute; display: flex; flex-direction: column; justify-content: center; align-items: center; font-weight: bold; text-align: center; border-radius: 50%; color: #fff; text-shadow: 1px 1px 2px #000; cursor: pointer; }
+        
+        /* Larger Touch Zones to prevent missing the button */
+        #joystick-boundary { bottom: 30px; left: 30px; width: 130px; height: 130px; background: rgba(255, 255, 255, 0.1); border: 3px solid rgba(255, 255, 255, 0.3); border-radius: 50%; pointer-events: auto; position: absolute; }
+        #joystick-stick { position: absolute; top: 40px; left: 40px; width: 50px; height: 50px; background: rgba(255, 255, 255, 0.5); border-radius: 50%; }
+        
+        #action-btn { bottom: 45px; right: 150px; width: 90px; height: 90px; background: rgba(138, 3, 3, 0.6); border: 3px solid #8a0303; font-size: 12px; }
+        #flashlight-btn { bottom: 45px; right: 40px; width: 90px; height: 90px; background: rgba(180, 140, 10, 0.6); border: 3px solid #b48c0a; font-size: 12px; }
+        
+        /* HUD Style info text top left */
+        #hud { position: absolute; top: 15px; left: 15px; color: #8a0303; font-size: 16px; font-weight: bold; pointer-events: none; text-shadow: 2px 2px 4px #000; }
+        #battery-container { width: 120px; height: 12px; background: #222; border: 1px solid #555; margin-top: 5px; border-radius: 2px; overflow: hidden; }
+        #battery-bar { width: 100%; height: 100%; background: #b48c0a; }
+
+        /* Realtime Chat Logs simulation lower middle */
+        #chat-box { position: absolute; bottom: 30px; left: 180px; width: 260px; height: 85px; background: rgba(0, 0, 0, 0.4); border: 1px solid rgba(255, 255, 255, 0.1); padding: 6px; border-radius: 4px; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; font-size: 11px; color: #bbb; pointer-events: none; }
+        .msg { margin-top: 2px; }
+        .sys { color: #d4af37; }
+        .p2 { color: #4488ff; }
+    </style>
+</head>
+<body>
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+    <div id="ui-layer">
+        <div id="hud">
+            DAYS LEFT: 5<br>
+            BATTERY:
+            <div id="battery-container"><div id="battery-bar"></div></div>
+            <span id="obj-text" style="color:#aaa; font-size:13px; display:block; margin-top:5px;">OBJECTIVE: BREAK THE WOOD BARRICADE</span>
+        </div>
+        <div id="chat-box">
+            <div class="msg sys">[SYSTEM] Linked to Multiplayer Room #773</div>
+            <div class="msg p2">Player2: I am distracting Granny! Find the key!</div>
+        </div>
+        <div id="joystick-boundary"><div id="joystick-stick"></div></div>
+        <div id="action-btn" class="interactive-btn">🪓<br>BREAK</div>
+        <div id="flashlight-btn" class="interactive-btn">⚡<br>LIGHT ON</div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    function resizeCanvas() { 
+        canvas.width = window.innerWidth; 
+        canvas.height = window.innerHeight; 
+    }
+    window.addEventListener('resize', resizeCanvas); 
+    resizeCanvas();
+
+    // Game Core States
+    let flashlightOn = true;
+    let batteryLife = 100;
+    
+    // Character Setups (Granny Green/Grey themes)
+    let player = { x: 120, y: 120, r: 16, angle: 0, speed: 3.5, hasKey: false };
+    let teammate = { x: 180, y: 220, r: 16, angle: 0, speed: 2.2, tx: 400, ty: 400, chatCooldown: 150 };
+    let granny = { x: 650, y: 500, r: 18, angle: 0, speed: 2.1, tx: 650, ty: 500 };
+
+    // Layout Collision Boundaries
+    let walls = [
+        {x: 0, y: 0, w: 30, h: window.innerHeight},
+        {x: 0, y: 0, w: window.innerWidth, h: 30},
+        {x: window.innerWidth - 30, y: 0, w: 30, h: window.innerHeight},
+        {x: 0, y: window.innerHeight - 30, w: window.innerWidth, h: 30},
+        {x: 280, y: 30, w: 30, h: 300},
+        {x: 0, y: 460, w: 420, h: 30},
+        {x: 520, y: 160, w: 30, h: 240}
+    ];
+
+    // Objects
+    let barricade = { x: 280, y: 330, w: 30, h: 130, hp: 3, alive: true };
+    let batteryItem = { x: 100, y: 520, w: 16, h: 16, visible: true };
+    let escapeKey = { x: 600, y: 100, w: 20, h: 12, found: false };
+    let ironGate = { x: window.innerWidth - 35, y: window.innerHeight / 2 - 50, w: 15, h: 100 };
+
+    let messagesList = [
+        "Granny is right behind me!",
+        "Look for the battery packs!",
+        "Break the wooden planks down!",
+        "The gate key is past the wall!",
+        "Hide in the dark rooms!"
+    ];
+
+    // Keyboard Matrices
+    let keys = {};
+    window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; });
+    window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+    // Touch Joysticks Core
+    const jBounds = document.getElementById('joystick-boundary');
+    const jStick = document.getElementById('joystick-stick');
+    let jActive = false, startTouchX = 0, startTouchY = 0, moveX = 0, moveY = 0;
+
+    jBounds.addEventListener('touchstart', e => {
+        jActive = true;
+        startTouchX = e.touches[0].clientX;
+        startTouchY = e.touches[0].clientY;
+    }, {passive: true});
+
+    window.addEventListener('touchmove', e => {
+        if (!jActive) return;
+        let dx = e.touches[0].clientX - startTouchX;
+        let dy = e.touches[0].clientY - startTouchY;
+        let distance = Math.hypot(dx, dy);
+        if (distance > 45) { dx = (dx / distance) * 45; dy = (dy / distance) * 45; }
+        jStick.style.transform = `translate(${dx}px, ${dy}px)`;
+        moveX = dx / 45; moveY = dy / 45;
+    }, {passive: true});
+
+    window.addEventListener('touchend', () => {
+        jActive = false;
+        jStick.style.transform = `translate(0px, 0px)`;
+        moveX = 0; moveY = 0;
+    });
+
+    // Button Functions
+    const flashBtn = document.getElementById('flashlight-btn');
+    function triggerFlashlight() {
+        if (batteryLife <= 0) return;
+        flashlightOn = !flashlightOn;
+        flashBtn.style.background = flashlightOn ? "rgba(180, 140, 10, 0.6)" : "rgba(40, 40, 40, 0.6)";
+        flashBtn.style.borderColor = flashlightOn ? "#b48c0a" : "#444";
+        flashBtn.innerHTML = flashlightOn ? "⚡<br>LIGHT ON" : "❌<br>LIGHT OFF";
+    }
+    flashBtn.addEventListener('click', triggerFlashlight);
+    window.addEventListener('keydown', e => { if (e.key === 'f' || e.key === ' ') triggerFlashlight(); });
+
+    const actBtn = document.getElementById('action-btn');
+    function performAction() {
+        let dist = Math.hypot(player.x - (barricade.x + 15), player.y - (barricade.y + 65));
+        if (barricade.alive && dist < 65) {
+            barricade.hp--;
+            addChatMsg("Player1", "Axing the barrier! 🪓");
+            if (barricade.hp <= 0) {
+                barricade.alive = false;
+                addChatMsg("SYSTEM", "Barricade broken! Corridor open.");
+                document.getElementById('obj-text').innerText = "OBJECTIVE: SECURE THE GATE KEY";
+            }
+        }
+    }
+    actBtn.addEventListener('click', performAction);
+    window.addEventListener('keydown', e => { if (e.key === 'e') performAction(); });
+
+    function addChatMsg(sender, text) {
+        const box = document.getElementById('chat-box');
+        const d = document.createElement('div');
+        d.className = `msg ${sender === 'SYSTEM' ? 'sys' : 'p2'}`;
+        d.innerHTML = `<b>${sender}:</b> ${text}`;
+        box.appendChild(d);
+        if (box.childNodes.length > 4) box.removeChild(box.childNodes[0]);
+    }
+
+    function checkCollisions(px, py, radius) {
+        for (let w of walls) {
+            if (px + radius > w.x && px - radius < w.x + w.w && py + radius > w.y && py - radius < w.y + w.h) return true;
+        }
+        if (barricade.alive && px + radius > barricade.x && px - radius < barricade.x + barricade.w && py + radius > barricade.y && py - radius < barricade.y + barricade.h) return true;
+        return false;
+    }
+
+    // Engine Frame Loops
+    function gameLoop() {
+        // Player Velocity
+        let px = 0, py = 0;
+        if (keys['w'] || keys['arrowup']) py -= player.speed;
+        if (keys['s'] || keys['arrowdown']) py += player.speed;
+        if (keys['a'] || keys['arrowleft']) px -= player.speed;
+        if (keys['d'] || keys['arrowright']) px += player.speed;
+
+        if (jActive) { px = moveX * player.speed; py = moveY * player.speed; }
+
+        if (px !== 0) { player.x += px; if (checkCollisions(player.x, player.y, player.r)) player.x -= px; }
+        if (py !== 0) { player.y += py; if (checkCollisions(player.x, player.y, player.r)) player.y -= py; }
+        if (px !== 0 || py !== 0) player.angle = Math.atan2(py, px);
+
+        // Flashlight degradation
+        if (flashlightOn) {
+            batteryLife -= 0.04;
+            if (batteryLife <= 0) { batteryLife = 0; flashlightOn = false; triggerFlashlight(); }
+        }
+        document.getElementById('battery-bar').style.width = `${batteryLife}%`;
+
+        // Item acquisition check
+        if (batteryItem.visible && Math.hypot(player.x - batteryItem.x, player.y - batteryItem.y) < 25) {
